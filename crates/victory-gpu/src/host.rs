@@ -4695,6 +4695,7 @@ pub(crate) mod aside;
 pub(crate) mod awake;
 pub(crate) mod card_steps;
 mod fetchguard;
+mod hudfont;
 #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
 pub(crate) mod indirects;
 mod panel;

@@ -1,8 +1,9 @@
 //! Diagnostics: the run's numbers on the picture (`VICTORY_PANEL=1`; off by
-//! default; F3 shows and hides it while our window has the focus): a sleek
-//! dark HUD in the upper left corner with large coloured FPS, live frame-time
-//! graph, GPU/VRAM/RAM stats and per-core CPU bars, so that a screenshot
-//! carries them. Made again twice a second from the counters of the frame-rate
+//! default; F3 shows and hides it while our window has the focus): a black
+//! and red column on the right side (`VICTORY_PANEL_POS` moves it) with the
+//! FPS large, its 1% low, a frame-time graph, CPU, GPU, VRAM and RAM, and
+//! the resolution and upscaler, in an anti-aliased font ([`super::hudfont`]),
+//! so that a screenshot carries them. Made again twice a second from the counters of the frame-rate
 //! line, memory and textures; a frame itself only copies the box out of a
 //! buffer in the card's memory onto the swap chain's buffer.
 
@@ -25,8 +26,11 @@ const EVERY: Duration = Duration::from_millis(250);
 const GLYPH: (u32, u32) = (5, 7);
 
 /// Logical canvas dimensions (1x at <=1600p, 2x at 4K).
-const BASE_W: u32 = 570;
-const BASE_H: u32 = 120;
+const BASE_W: u32 = 300;
+const BASE_H: u32 = 252;
+
+/// Space between the box and the picture's edges (logical).
+const MARGIN: u32 = 14;
 
 /// Logical dimensions of the automatic shader-compilation banner.
 const BANNER_W: u32 = 480;
@@ -40,17 +44,19 @@ const HISTORY: usize = 172;
 const UPLOADS: usize = 4;
 
 // Palette (sRGB 0..255).
-const BG: [u8; 3] = [14, 14, 16];
+const BG: [u8; 3] = [10, 10, 10];
+/// AMD red, and darker shades of it.
+const RED: [u8; 3] = [237, 28, 36];
+const RED_DIM: [u8; 3] = [120, 18, 22];
+const GRAPH_BG: [u8; 3] = [24, 24, 24];
+const LINE: [u8; 3] = [44, 44, 44];
 /// Monitoring-overlay text colours: names, values, FPS label.
-const CYAN: [u8; 3] = [120, 220, 230];
-const ORANGE_T: [u8; 3] = [245, 140, 50];
 const PINK: [u8; 3] = [240, 90, 160];
 const BAR_BG: [u8; 3] = [38, 38, 42];
 const WHITE: [u8; 3] = [236, 236, 238];
 const MUTED: [u8; 3] = [150, 150, 156];
 /// AMD red marks the good state (was green); slower frames darker red, spikes gray.
 const YELLOW: [u8; 3] = [196, 62, 66];
-const ORANGE: [u8; 3] = [140, 46, 50];
 
 fn asked() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -131,6 +137,7 @@ const fn glyph(c: u8) -> [u8; 7] {
 
 /// Corner where the HUD box is copied (`VICTORY_PANEL_POS=top-right|top-left|bottom-right|bottom-left`).
 /// Defaults to `top-right` so the overlay never obscures top-left quest objectives.
+/// The box keeps [`MARGIN`] from the edges ([`with_margin`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Corner {
     TopRight,
@@ -147,7 +154,8 @@ fn corner() -> Corner {
             "top-right" | "tr" | "right" => Corner::TopRight,
             "bottom-right" | "br" => Corner::BottomRight,
             "bottom-left" | "bl" => Corner::BottomLeft,
-            _ => Corner::TopLeft,
+            "top-left" | "tl" | "left" => Corner::TopLeft,
+            _ => Corner::TopRight,
         }
     })
 }
@@ -161,6 +169,24 @@ fn panel_origin(corner: Corner, screen: (u32, u32), box_size: (u32, u32)) -> (u3
         Corner::BottomLeft => (0, screen.1.saturating_sub(h)),
         Corner::BottomRight => (screen.0.saturating_sub(w), screen.1.saturating_sub(h)),
     }
+}
+
+/// `origin` of a box in `corner` moved `margin` pixels in from the edges it
+/// touches (where the picture has room).
+fn with_margin(corner: Corner, (x, y): (u32, u32), screen: (u32, u32), size: (u32, u32), margin: u32) -> (u32, u32) {
+    let room_x = screen.0 > size.0 + 2 * margin;
+    let room_y = screen.1 > size.1 + 2 * margin;
+    let x = match corner {
+        Corner::TopLeft | Corner::BottomLeft if room_x => x + margin,
+        Corner::TopRight | Corner::BottomRight if room_x => x - margin,
+        _ => x,
+    };
+    let y = match corner {
+        Corner::TopLeft | Corner::TopRight if room_y => y + margin,
+        Corner::BottomLeft | Corner::BottomRight if room_y => y - margin,
+        _ => y,
+    };
+    (x, y)
 }
 
 /// The box's size in pixels.
@@ -227,11 +253,50 @@ struct Canvas {
     w: usize,
     h: usize,
     rgb: Vec<[u8; 3]>,
+    /// Painted at the picture's own size: packed without scaling.
+    prescaled: bool,
 }
 
 impl Canvas {
     fn new(w: u32, h: u32, fill: [u8; 3]) -> Canvas {
-        Canvas { w: w as usize, h: h as usize, rgb: vec![fill; (w * h) as usize] }
+        Canvas { w: w as usize, h: h as usize, rgb: vec![fill; (w * h) as usize], prescaled: false }
+    }
+
+    /// `text` in the overlay's font ([`super::hudfont`]), `px` pixels high,
+    /// its top left at `(x, y)`, blended over what is there; the 5x7 dots
+    /// where Windows draws no text. Returns the ending `x`.
+    fn font_text(&mut self, x: u32, y: u32, px: u32, weight: u32, color: [u8; 3], text: &str) -> u32 {
+        let Some(b) = super::hudfont::render(text, px, weight) else {
+            let dots = (px / 8).max(1);
+            return self.text(x, y + px.saturating_sub(GLYPH.1 * dots) / 2, dots, color, text);
+        };
+        for row in 0..b.h {
+            let yy = (y + row) as usize;
+            if yy >= self.h {
+                break;
+            }
+            for col in 0..b.w {
+                let xx = (x + col) as usize;
+                if xx >= self.w {
+                    break;
+                }
+                let a = u32::from(b.coverage[(row * b.w + col) as usize]);
+                if a == 0 {
+                    continue;
+                }
+                let dst = &mut self.rgb[yy * self.w + xx];
+                for i in 0..3 {
+                    dst[i] = ((u32::from(color[i]) * a + u32::from(dst[i]) * (255 - a)) / 255) as u8;
+                }
+            }
+        }
+        x + b.w
+    }
+
+    /// [`Canvas::font_text`] ending at `right`.
+    fn font_text_right(&mut self, right: u32, y: u32, px: u32, weight: u32, color: [u8; 3], text: &str) -> u32 {
+        let w = super::hudfont::width(text, px, weight);
+        self.font_text(right.saturating_sub(w), y, px, weight, color, text)
     }
 
     fn rect(&mut self, x: u32, y: u32, w: u32, h: u32, color: [u8; 3]) {
@@ -276,7 +341,7 @@ impl Canvas {
     /// Packs the logical canvas scaled by `scale` into swap-chain bytes.
     fn pack(&self, scale: u32, format: DXGI_FORMAT, pitch: usize) -> Vec<u8> {
         let bytes = bpp(format).unwrap_or(4);
-        let s = scale as usize;
+        let s = if self.prescaled { 1 } else { scale as usize };
         let out_h = self.h * s;
         let mut out = vec![0u8; pitch * out_h];
         let mut enc = [0u8; 8];
@@ -659,59 +724,41 @@ fn upscale_labels(s: &Snapshot) -> (String, String) {
     (format!("{}X{}>{}X{}", render[0], render[1], output[0], output[1]), format!("FSR{version} {mode}"))
 }
 
-/// Paints the HUD in the style of a compact monitoring overlay (rows of
-/// value + small unit, an FPS row, a frame-time line), on a dark strip.
-fn paint_hud(s: &Snapshot) -> Canvas {
-    let mut c = Canvas::new(BASE_W, BASE_H, BG);
-    // Big value then its small unit; returns the next x.
-    let val = |c: &mut Canvas, x: u32, y: u32, color: [u8; 3], v: &str, unit: &str| -> u32 {
-        let x = c.text(x, y, 2, color, v);
-        c.text(x + 2, y + 7, 1, color, unit) + 4
-    };
-    let (col1, col2, col3, col4) = (8u32, 296u32, 376u32, 476u32);
+/// Paints the HUD at `k` times its logical size: a black column with an AMD
+/// red edge; red names, white values, the FPS large; a red frame-time graph.
+fn paint_hud(s: &Snapshot, k: u32) -> Canvas {
+    use super::hudfont::{BOLD, REGULAR, SEMIBOLD};
+    let (w, h) = (BASE_W * k, BASE_H * k);
+    let mut c = Canvas::new(w, h, BG);
+    c.prescaled = true;
+    // Logical to pixels.
+    let p = |v: u32| v * k;
+    // The red edge on the left and a thin red line on top.
+    c.rect(0, 0, p(4), h, RED);
+    c.rect(0, 0, w, k, RED);
+    let (left, right) = (p(16), w - p(12));
 
-    // Row 1: CPU name | CPU load | process RAM | frame (ms).
-    c.text(col1, 4, 2, CYAN, &trunc(&short_name(&s.cpu_name), 23));
-    val(&mut c, col2, 4, ORANGE_T, &format!("{:.0}", s.cpu_pct), "%");
-    val(&mut c, col3, 4, ORANGE_T, &format!("{:.1}", s.proc_ram_gb), "GB");
-    val(&mut c, col4, 4, ORANGE_T, &format!("{:.1}", s.frame_ms), "MS");
-
-    // Row 2: system RAM | used / total.
-    c.text(col1, 22, 2, CYAN, &trunc(&s.ram_name, 23));
-    val(&mut c, col2, 22, ORANGE_T, &format!("{:.0}", (s.sys_ram_used_gb / s.sys_ram_total_gb.max(1.0) * 100.0).round()), "%");
-    val(&mut c, col3, 22, ORANGE_T, &format!("{:.1}", s.sys_ram_used_gb), "GB");
-    val(&mut c, col4, 22, ORANGE_T, &format!("{:.1}", s.sys_commit_gb), "CMT");
-
-    // Row 3: GPU name | GPU load | VRAM | shared.
-    c.text(col1, 40, 2, CYAN, &trunc(&short_name(&s.gpu_name), 23));
-    val(&mut c, col2, 40, ORANGE_T, &format!("{}", s.gpu_pct), "%");
-    val(&mut c, col3, 40, ORANGE_T, &display_gib(s.vram_local.map(|v| v.0)), "GB");
-    val(&mut c, col4, 40, ORANGE_T, &display_gib(s.vram_shared), "SH");
-
-    // Row 4: FPS | 1% low | GPU ms | frame time.
-    c.text(col1, 62, 2, PINK, "FPS");
+    // FPS, large, with its unit; the 1% low on the right.
     let shown_fps = s.fg_out_fps.unwrap_or(s.fps);
-    val(&mut c, 70, 58, WHITE, &format!("{:.0}", shown_fps.round()), "FPS");
-    val(&mut c, col2 + 4, 58, WHITE, &format!("{:.0}", s.low1_fps.round()), "1%");
-    val(&mut c, col3, 58, WHITE, &format!("{:.1}", s.gpu_ms), "GPU");
-    val(&mut c, col4, 58, WHITE, &format!("{:.1}", s.frame_ms), "MS");
+    let x = c.font_text(left, p(6), p(46), BOLD, WHITE, &format!("{:.0}", shown_fps.round()));
+    c.font_text(x + p(6), p(30), p(17), BOLD, RED, "FPS");
+    c.font_text_right(right, p(10), p(13), SEMIBOLD, RED, "1% LOW");
+    c.font_text_right(right, p(26), p(22), BOLD, WHITE, &format!("{:.0}", s.low1_fps.round()));
 
-    // Row 5: draws and frame generation | resolution | upscaler.
-    let x = val(&mut c, col1, 80, WHITE, &format!("{}", s.draws), "DRAWS");
-    let (fg_text, fg_color) = fg_label(s);
-    c.text(x + 10, 84, 1, fg_color, &fg_text);
-    let (res_text, up_text) = upscale_labels(s);
-    c.text(col2, 84, 1, CYAN, &res_text);
-    c.text(col4, 84, 1, ORANGE_T, &up_text);
+    // Frame and GPU time.
+    let row = |c: &mut Canvas, y: u32, name: &str, value: &str, extra: &str| {
+        c.font_text(left, p(y), p(14), SEMIBOLD, RED, name);
+        c.font_text(left + p(58), p(y - 1), p(16), SEMIBOLD, WHITE, value);
+        if !extra.is_empty() {
+            c.font_text_right(right, p(y), p(14), REGULAR, MUTED, extra);
+        }
+    };
+    row(&mut c, 62, "FRAME", &format!("{:.1} ms", s.frame_ms), &format!("GPU {:.1} ms", s.gpu_ms));
 
-    // Row 6: the frame-time label right against its line (newest on the
-    // right, 33 ms at mid-height).
-    let label_w = 9 * (GLYPH.0 + 1);
-    c.text(col1, 104, 1, PINK, "FRAMETIME");
-    let gx = col1 + label_w + 4;
-    let (gy, gh) = (98u32, 18u32);
-    let gw = BASE_W - 8 - gx;
-    // The whole history stretched over the line's width, from the label on.
+    // The frame-time graph: newest on the right, 33 ms at mid-height, 66 ms at the top.
+    let (gx, gy, gw, gh) = (left, p(86), right - left, p(40));
+    c.rect(gx, gy, gw, gh, GRAPH_BG);
+    c.rect(gx, gy + gh / 2, gw, k.max(1), LINE);
     let n = s.history_ms.len();
     let mut last: Option<u32> = None;
     for x in 0..gw {
@@ -719,9 +766,39 @@ fn paint_hud(s: &Snapshot) -> Canvas {
         let frac = (ms / 66.7).clamp(0.0, 1.0);
         let y = gy + gh - 1 - (frac * (gh - 1) as f32) as u32;
         let (top, bottom) = last.map_or((y, y), |l| (l.min(y), l.max(y)));
-        c.rect(gx + x, top, 1, bottom - top + 1, WHITE);
+        let color = if ms > 50.0 { WHITE } else { RED };
+        c.rect(gx + x, top, k.max(1), bottom - top + k.max(1), color);
+        // A dim fill under the line.
+        c.rect(gx + x, bottom + k.max(1), 1, (gy + gh).saturating_sub(bottom + k.max(1)), RED_DIM);
         last = Some(y);
     }
+
+    // Hardware rows: a red name, the model in white, the load on the right.
+    let hw = |c: &mut Canvas, y: u32, name: &str, model: &str, value: &str| {
+        c.font_text(left, p(y), p(14), SEMIBOLD, RED, name);
+        c.font_text(left + p(58), p(y), p(14), REGULAR, WHITE, &trunc(model, 22));
+        c.font_text_right(right, p(y - 1), p(16), BOLD, WHITE, value);
+    };
+    hw(&mut c, 138, "CPU", &short_name(&s.cpu_name), &format!("{:.0}%", s.cpu_pct));
+    hw(&mut c, 160, "GPU", &short_name(&s.gpu_name), &format!("{}%", s.gpu_pct));
+    let vram = match (s.vram_local.map(|v| v.0), s.vram_dedicated) {
+        (Some(used), Some(all)) => format!("{:.1} / {:.1} GB", gib(used), gib(all)),
+        (Some(used), None) => format!("{:.1} GB", gib(used)),
+        _ => "N/A".to_owned(),
+    };
+    row(&mut c, 182, "VRAM", &vram, &format!("SHARED {}", display_gib(s.vram_shared)));
+    row(
+        &mut c,
+        204,
+        "RAM",
+        &format!("{:.1} / {:.0} GB", s.sys_ram_used_gb, s.sys_ram_total_gb),
+        &format!("GAME {:.1} GB", s.proc_ram_gb),
+    );
+    // Resolution, upscaler and frame generation.
+    let (res_text, up_text) = upscale_labels(s);
+    let (fg_text, _) = fg_label(s);
+    c.font_text(left, p(228), p(13), SEMIBOLD, RED, &res_text.replace('X', "x"));
+    c.font_text_right(right, p(228), p(13), REGULAR, MUTED, &format!("{up_text}  {fg_text}"));
     c
 }
 
@@ -729,7 +806,7 @@ fn paint_hud(s: &Snapshot) -> Canvas {
 /// are actively being compiled in the background (`crate::pipeline::making() > 0`).
 fn paint_compile_banner(remaining: u64, peak: u64) -> Canvas {
     let mut c = Canvas::new(BANNER_W, BANNER_H, BG);
-    c.border(0, 0, BANNER_W, BANNER_H, ORANGE);
+    c.border(0, 0, BANNER_W, BANNER_H, RED);
     let title = format!("COMPILING SHADERS: {remaining} LEFT");
     c.text(14, 8, 2, YELLOW, &trunc(&title, 37));
     c.text(14, 27, 1, MUTED, "PLEASE WAIT - FPS AND LIGHTING SETTLE ONCE DONE");
@@ -1121,10 +1198,11 @@ impl Panel {
             }
             if let Some(buffers) = &mut self.buffers {
                 if std::mem::take(&mut self.changed) {
-                    buffers.write_canvas(&paint_hud(snap));
+                    buffers.write_canvas(&paint_hud(snap, scale));
                 }
                 let (w, h) = size(scale);
-                let (dst_x, dst_y) = panel_origin(corner(), (width, height), (w, h));
+                let origin = panel_origin(corner(), (width, height), (w, h));
+                let (dst_x, dst_y) = with_margin(corner(), origin, (width, height), (w, h), MARGIN * scale);
                 buffers.copy_to(&list.list, back, (width, height), (dst_x, dst_y));
                 hud_box = Some((dst_x, dst_y, w.min(width), h.min(height)));
             }
@@ -1226,14 +1304,15 @@ mod tests {
     #[test]
     fn a_box_is_painted() {
         let snap = test_snapshot();
-        let canvas = paint_hud(&snap);
         for scale in [1u32, 2] {
+            let canvas = paint_hud(&snap, scale);
             let (width, height) = size(scale);
             let pitch = (width * 4).next_multiple_of(256) as usize;
             let packed = canvas.pack(scale, DXGI_FORMAT_R10G10B10A2_UNORM, pitch);
             assert_eq!(packed.len(), pitch * height as usize);
             let mut border = [0u8; 4];
-            encode(DXGI_FORMAT_R10G10B10A2_UNORM, BG, &mut border);
+            // The red edge at the top left.
+            encode(DXGI_FORMAT_R10G10B10A2_UNORM, RED, &mut border);
             assert_eq!(&packed[0..4], &border);
         }
     }
@@ -1294,6 +1373,18 @@ mod tests {
         (a.0[1], b.0[1]) = (50, 20);
         let c = b.since(a, 10.0);
         assert_eq!((c[0], c[1]), (2.0, 2.0));
+    }
+
+    #[test]
+    fn the_box_keeps_off_the_edges_where_there_is_room() {
+        let size = (300, 252);
+        let at = panel_origin(Corner::TopRight, (1920, 1080), size);
+        assert_eq!(with_margin(Corner::TopRight, at, (1920, 1080), size, 14), (1920 - 300 - 14, 14));
+        let at = panel_origin(Corner::BottomLeft, (1920, 1080), size);
+        assert_eq!(with_margin(Corner::BottomLeft, at, (1920, 1080), size, 14), (14, 1080 - 252 - 14));
+        // No room: flush.
+        let at = panel_origin(Corner::TopRight, (310, 260), size);
+        assert_eq!(with_margin(Corner::TopRight, at, (310, 260), size, 14), at);
     }
 
     #[test]

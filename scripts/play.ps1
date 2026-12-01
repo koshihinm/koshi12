@@ -102,15 +102,23 @@ if ($threads -lt 12) { $s.VICTORY_THIN_THREADS = 4; $s.VICTORY_LAND_THREADS = 2;
 if ($threads -le 12) { $s.VICTORY_HELPER_PRIORITY = 0; $s.VICTORY_SUBMIT_FRAMES = 1 }
 
 # Upscaler: AMD FidelityFX (FSR, frame generation) needs its SDK DLLs; without them, the game's own.
-$ffx = $FidelityFx -and (Test-Path (Join-Path $FidelityFx 'amd_fidelityfx_loader_dx12.dll'))
+# The folder given may be the SDK's own: its DLLs are looked for inside it.
+$ffxDir = $null
+if ($FidelityFx -and (Test-Path $FidelityFx)) {
+    $loader = Get-ChildItem -Path $FidelityFx -Filter 'amd_fidelityfx_loader_dx12.dll' -Recurse -ErrorAction SilentlyContinue |
+        Select-Object -First 1
+    if ($loader) { $ffxDir = $loader.DirectoryName }
+}
+$ffx = [bool]$ffxDir
 if ($ffx) {
-    $s.VICTORY_FIDELITYFX_DIR = (Resolve-Path $FidelityFx).Path
+    Write-Host "FidelityFX DLLs: $ffxDir"
+    $s.VICTORY_FIDELITYFX_DIR = $ffxDir
     $s.VICTORY_FSR_PC = 1; $s.VICTORY_FRAMEGEN_AHEAD = 1; $s.VICTORY_FRAMEGEN_HUDLESS = 1
     # The 4K FSR swaps in a Series X frontend: Series S exits at start with it.
     $s.VICTORY_FSR_4K = if ($Console -eq 'series-x') { 'performance' } else { '0' }
     $s.VICTORY_FIDELITYFX_FRAMEGEN = if ($FrameGen) { 1 } else { 0 }
 } else {
-    if ($FidelityFx) { Write-Host "No amd_fidelityfx_loader_dx12.dll in $FidelityFx: the game's own upscaler runs." }
+    if ($FidelityFx) { Write-Host "No amd_fidelityfx_loader_dx12.dll in ${FidelityFx}: the game's own upscaler runs." }
     $s.VICTORY_FSR_PC = 0; $s.VICTORY_FSR_4K = '0'; $s.VICTORY_FIDELITYFX_FRAMEGEN = 0
 }
 if ($RayTracing) { $s.VICTORY_BVH_BUILDER = 1 }

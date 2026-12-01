@@ -41,7 +41,7 @@ The script reads the PC's threads, RAM and VRAM and picks memory budgets and thr
 |---|---|
 | `-Console series-s` / `series-x` | Console profile. Series S (default) uses less memory and keeps frames steadier; Series X needs 32 GB RAM and a 16 GB card |
 | `-Quality Auto/High/Medium/Low` | Texture and memory budgets (Auto: by VRAM) |
-| `-FidelityFx <folder>` | Folder holding AMD's FidelityFX SDK DLLs (`amd_fidelityfx_loader_dx12.dll` ...): FSR; without it the game's own upscaler runs |
+| `-FidelityFx <folder>` | AMD's FidelityFX SDK folder (its DLLs, `amd_fidelityfx_loader_dx12.dll` ..., are found inside it): FSR; without it the game's own upscaler runs |
 | `-FrameGen` | With `-FidelityFx`: FSR 3 frame generation |
 | `-RayTracing` | The title's ray-traced indirect light (slower) |
 | `-More @{NAME='value'}` | Any other switch |
@@ -82,7 +82,7 @@ Keyboard and mouse are on by default (`VICTORY_KBM_PC=0` turns them off). Click 
 | Esc, P | Pause / map | Menu |
 | Enter / Backspace | Confirm / back in menus | A / B |
 | I J K L | Look (keys) | Right stick |
-| F3 | FPS / stats overlay | |
+| F3 | FPS / stats overlay (black and red, right side; `VICTORY_PANEL_POS=top-left` moves it) | |
 | F11 or Alt+Enter | Borderless fullscreen on/off | |
 
 **In a vehicle** (after F): W / S are gas and brake / reverse, hold right mouse to aim, left mouse shoots, Q is the handbrake. F again to get out.
