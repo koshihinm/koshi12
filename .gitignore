@@ -10,8 +10,6 @@
 # Build output
 /target/
 /tests/fixtures/*/target/
-/tools/launcher/bin/
-/tools/launcher/obj/
 /dist/
 
 # Local configuration (contains paths to YOUR files)

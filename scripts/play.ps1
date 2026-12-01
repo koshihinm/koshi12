@@ -139,9 +139,18 @@ New-Item -ItemType Directory -Force $Work | Out-Null
 $env:VICTORY_CACHE_DIR = Join-Path $Work 'cache'
 $env:VICTORY_DATA_DIR = Join-Path $Work 'data'
 if (-not $s.Contains('VICTORY_LOG')) { $env:VICTORY_LOG = 'info' }
+# Every run's log, settings and frame times in <work>\logs, also to the console.
+$logs = Join-Path $Work 'logs'
+New-Item -ItemType Directory -Force $logs | Out-Null
+$stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+if (-not $s.Contains('VICTORY_LOG_FILE')) { $env:VICTORY_LOG_FILE = Join-Path $logs "run-$stamp.log" }
+if (-not $s.Contains('VICTORY_FRAME_TIMES_FILE')) { $env:VICTORY_FRAME_TIMES_FILE = Join-Path $logs "frames-$stamp.csv" }
 foreach ($k in $s.Keys) { Set-Item "env:$k" ([string]$s[$k]) }
 
 Write-Host "$threads threads, $ramGB GB RAM, $vramGB GB VRAM: $Quality quality, $Console, $(if ($ffx) { 'FidelityFX' } else { "game's own upscaler" })"
+Write-Host "Log: $env:VICTORY_LOG_FILE"
+Get-ChildItem env: | Where-Object Name -match '^(VICTORY|MIMALLOC)_' | Sort-Object Name |
+    ForEach-Object { "$($_.Name)=$($_.Value)" } | Set-Content (Join-Path $logs "settings-$stamp.txt")
 
 if ($Warm) {
     $jobs = [math]::Max(2, [int]($threads * 2 / 3))
