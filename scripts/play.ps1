@@ -8,6 +8,7 @@
 # -FrameGen     with -FidelityFx: FSR 3 frame generation
 # -RayTracing   the title's own ray-traced indirect light (slower)
 # -Build        target\release (default) or target\diag
+# -Work         where caches, saves and logs go (default: <repository>-work next to the repository)
 # -More         other settings: -More @{VICTORY_PANEL='0'}
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
@@ -19,6 +20,7 @@ param(
     [switch]$FrameGen,
     [switch]$RayTracing,
     [ValidateSet('diag', 'release')][string]$Build = 'release',
+    [string]$Work = '',
     [hashtable]$More = @{}
 )
 
@@ -33,13 +35,16 @@ $gameDir = Split-Path $Exe
 $threads = [Environment]::ProcessorCount
 $ramGB = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB)
 $vramGB = 0
-try {
-    $key = 'HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
-    $vram = Get-ChildItem $key -ErrorAction Stop | ForEach-Object {
-        (Get-ItemProperty $_.PSPath -Name 'HardwareInformation.qwMemorySize' -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'
-    } | Where-Object { $_ } | Measure-Object -Maximum
-    $vramGB = [math]::Round($vram.Maximum / 1GB)
-} catch {}
+# The largest adapter's memory: the display adapters' registry keys hold it
+# as a 64-bit value (WMI's AdapterRAM stops at 4 GB).
+$class = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+foreach ($key in (Get-ChildItem $class -ErrorAction SilentlyContinue)) {
+    $value = (Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'
+    if ($value) { $vramGB = [math]::Max($vramGB, [math]::Round([double]$value / 1GB)) }
+}
+if ($vramGB -eq 0) {
+    $vramGB = [math]::Round(((Get-CimInstance Win32_VideoController | Measure-Object AdapterRAM -Maximum).Maximum) / 1GB)
+}
 
 # The base every PC starts from.
 $s = [ordered]@{
@@ -127,8 +132,12 @@ foreach ($k in $More.Keys) { $s[$k] = $More[$k] }
 # Only these settings: values inherited from the shell are dropped.
 Get-ChildItem env: | Where-Object Name -match '^(VICTORY|MIMALLOC)_' | ForEach-Object { Remove-Item "env:$($_.Name)" }
 $env:VICTORY_GAME_DIR = $gameDir
-$env:VICTORY_CACHE_DIR = Join-Path $root 'cache'
-$env:VICTORY_DATA_DIR = Join-Path $root 'data'
+# Caches, saves and logs outside the source tree (the runtime refuses game-derived data inside
+# it): <repository>-work next to it, or -Work.
+if (-not $Work) { $Work = Join-Path (Split-Path $root) ((Split-Path $root -Leaf) + '-work') }
+New-Item -ItemType Directory -Force $Work | Out-Null
+$env:VICTORY_CACHE_DIR = Join-Path $Work 'cache'
+$env:VICTORY_DATA_DIR = Join-Path $Work 'data'
 if (-not $s.Contains('VICTORY_LOG')) { $env:VICTORY_LOG = 'info' }
 foreach ($k in $s.Keys) { Set-Item "env:$k" ([string]$s[$k]) }
 

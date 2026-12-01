@@ -35,7 +35,7 @@ Afterwards:
 scripts\play.ps1 -Exe "D:\path\to\game_scarlett_master.exe"
 ```
 
-The script reads the PC's threads, RAM and VRAM and picks memory budgets and thread counts to match.
+The script reads the PC's threads, RAM and VRAM and picks memory budgets and thread counts to match. Caches, saves and logs go to a folder next to the repository (`<repository>-work`, or `-Work <folder>`): the runtime keeps game-derived data out of the source tree.
 
 | Option | What it does |
 |---|---|
